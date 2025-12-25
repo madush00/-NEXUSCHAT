@@ -1,0 +1,774 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Global Star - Admin Chat</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .message-slide-in {
+      animation: slideIn 0.3s ease-out;
+    }
+    .admin-badge {
+      background: linear-gradient(45deg, #f59e0b, #d97706);
+      color: white;
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-size: 10px;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body class="bg-slate-900">
+  <div id="app"></div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js";
+    import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged, updatePassword, deleteUser } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-auth.js";
+    import { getDatabase, ref, set, push, onValue, remove, get, update } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-database.js";
+    import { getStorage, ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-storage.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyCCjPlbM_3tujVYtuUa2Ig_sVyS2wa4N1c",
+      authDomain: "simple-chat-4f05c.firebaseapp.com",
+      databaseURL: "https://simple-chat-4f05c-default-rtdb.firebaseio.com",
+      projectId: "simple-chat-4f05c",
+      storageBucket: "simple-chat-4f05c.firebasestorage.app",
+      messagingSenderId: "788588013054",
+      appId: "1:788588013054:web:c44fb4a22664963fee0caf"
+    };
+
+    let app, auth, db, storage;
+    let currentUser = null;
+    let messages = [];
+    let users = [];
+    let isSignUpMode = false;
+
+    try {
+      app = initializeApp(firebaseConfig);
+      auth = getAuth(app);
+      db = getDatabase(app);
+      storage = getStorage(app);
+      console.log('✅ Firebase initialized');
+    } catch (error) {
+      console.error('❌ Firebase error:', error);
+      showNotification('Firebase initialization failed', 'error');
+    }
+
+    // Authentication
+    async function handleLogin() {
+      const username = document.getElementById('username')?.value?.trim();
+      const password = document.getElementById('password')?.value?.trim();
+      
+      if (!username || !password) {
+        showNotification('Enter username and password', 'error');
+        return;
+      }
+
+      if (password.length < 6) {
+        showNotification('Password must be at least 6 characters', 'error');
+        return;
+      }
+
+      const email = username.toLowerCase() + '@globalstar.app';
+      const submitBtn = document.getElementById('submitBtn');
+      const originalText = submitBtn.innerHTML;
+      
+      submitBtn.disabled = true;
+      submitBtn.innerHTML = '<span class="animate-spin">⏳</span> Connecting...';
+      
+      try {
+        if (isSignUpMode) {
+          const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+          const uid = userCredential.user.uid;
+          
+          await set(ref(db, 'users/' + uid), {
+            username: username,
+            isAdmin: false,
+            email: email,
+            createdAt: Date.now(),
+            lastSeen: Date.now(),
+            status: 'online',
+            createdBy: currentUser ? currentUser.uid : 'system'
+          });
+          
+          showNotification(`User ${username} created`, 'success');
+          isSignUpMode = false;
+          setTimeout(() => toggleMode(), 100);
+        } else {
+          await signInWithEmailAndPassword(auth, email, password);
+          showNotification('Login successful', 'success');
+        }
+      } catch (error) {
+        console.error('Auth error:', error);
+        
+        let errorMessage = 'Authentication failed';
+        if (error.code === 'auth/email-already-in-use') {
+          errorMessage = 'User already exists';
+          isSignUpMode = false;
+          setTimeout(() => toggleMode(), 100);
+        } else if (error.code === 'auth/user-not-found' || error.code === 'auth/wrong-password') {
+          errorMessage = 'Invalid username or password';
+        } else if (error.code === 'auth/too-many-requests') {
+          errorMessage = 'Too many attempts. Try later';
+        }
+        
+        showNotification(errorMessage, 'error');
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = originalText;
+      }
+    }
+
+    function toggleMode() {
+      isSignUpMode = !isSignUpMode;
+      const modeBtn = document.getElementById('modeToggle');
+      const submitBtn = document.getElementById('submitBtn');
+      const title = document.getElementById('authTitle');
+      
+      if (isSignUpMode) {
+        modeBtn.textContent = 'Already have account? Login';
+        submitBtn.textContent = 'Create Account';
+        title.textContent = 'SIGN UP';
+      } else {
+        modeBtn.textContent = 'Need an account? Sign Up';
+        submitBtn.textContent = 'Login';
+        title.textContent = 'LOGIN';
+      }
+    }
+
+    // Admin Functions
+    async function promoteToAdmin(userId) {
+      if (!currentUser?.isAdmin) {
+        showNotification('Admin only', 'error');
+        return;
+      }
+      
+      try {
+        await update(ref(db, 'users/' + userId), {
+          isAdmin: true
+        });
+        showNotification('User promoted to admin', 'success');
+      } catch (error) {
+        showNotification('Failed to promote user', 'error');
+      }
+    }
+
+    async function demoteFromAdmin(userId) {
+      if (!currentUser?.isAdmin) {
+        showNotification('Admin only', 'error');
+        return;
+      }
+      
+      try {
+        await update(ref(db, 'users/' + userId), {
+          isAdmin: false
+        });
+        showNotification('User demoted from admin', 'success');
+      } catch (error) {
+        showNotification('Failed to demote user', 'error');
+      }
+    }
+
+    async function deleteUserAccount(userId, username) {
+      if (!currentUser?.isAdmin) {
+        showNotification('Admin only', 'error');
+        return;
+      }
+      
+      if (!confirm(`Delete user "${username}"? This will also delete their messages.`)) return;
+      
+      try {
+        // Delete user data
+        await remove(ref(db, 'users/' + userId));
+        
+        // Delete user's messages
+        const messagesRef = ref(db, 'messages');
+        const snapshot = await get(messagesRef);
+        if (snapshot.exists()) {
+          const updates = {};
+          snapshot.forEach((child) => {
+            if (child.val().uid === userId) {
+              updates[child.key] = null;
+            }
+          });
+          await update(ref(db, 'messages'), updates);
+        }
+        
+        showNotification(`User ${username} deleted`, 'success');
+      } catch (error) {
+        showNotification('Failed to delete user', 'error');
+      }
+    }
+
+    async function changeUserPassword(userEmail, newPassword) {
+      if (!currentUser?.isAdmin) {
+        showNotification('Admin only', 'error');
+        return;
+      }
+      
+      try {
+        // Note: Firebase Admin SDK is needed for this
+        // This is a placeholder - you need a backend for this
+        showNotification('Password change requires backend setup', 'warning');
+      } catch (error) {
+        showNotification('Failed to change password', 'error');
+      }
+    }
+
+    async function createNewUser(username, password) {
+      if (!currentUser?.isAdmin) {
+        showNotification('Admin only', 'error');
+        return;
+      }
+      
+      const email = username.toLowerCase() + '@globalstar.app';
+      
+      try {
+        const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+        const uid = userCredential.user.uid;
+        
+        await set(ref(db, 'users/' + uid), {
+          username: username,
+          isAdmin: false,
+          email: email,
+          createdAt: Date.now(),
+          lastSeen: Date.now(),
+          status: 'online',
+          createdBy: currentUser.uid
+        });
+        
+        showNotification(`User ${username} created successfully`, 'success');
+        return true;
+      } catch (error) {
+        showNotification(`Failed to create user: ${error.message}`, 'error');
+        return false;
+      }
+    }
+
+    // Chat Functions
+    async function handleLogout() {
+      if (currentUser) {
+        try {
+          await set(ref(db, 'users/' + currentUser.uid + '/status'), 'offline');
+          await set(ref(db, 'users/' + currentUser.uid + '/lastSeen'), Date.now());
+        } catch (e) {
+          console.error('Status update error:', e);
+        }
+      }
+      await signOut(auth);
+    }
+
+    async function sendMessage() {
+      const messageText = document.getElementById('messageInput')?.value?.trim();
+      const imageInput = document.getElementById('imageInput');
+      
+      if (!messageText && (!imageInput || !imageInput.files[0])) return;
+
+      const sendBtn = document.getElementById('sendBtn');
+      sendBtn.disabled = true;
+
+      try {
+        let imageUrl = null;
+        if (imageInput && imageInput.files[0]) {
+          const file = imageInput.files[0];
+          if (file.size > 5 * 1024 * 1024) {
+            showNotification('Image must be less than 5MB', 'error');
+            return;
+          }
+          const timestamp = Date.now();
+          const imgRef = storageRef(storage, `images/${currentUser.uid}/${timestamp}_${file.name}`);
+          await uploadBytes(imgRef, file);
+          imageUrl = await getDownloadURL(imgRef);
+        }
+
+        await push(ref(db, 'messages'), {
+          username: currentUser.username,
+          uid: currentUser.uid,
+          text: messageText || '',
+          image: imageUrl || null,
+          timestamp: Date.now(),
+          isAdmin: currentUser.isAdmin
+        });
+        
+        document.getElementById('messageInput').value = '';
+        if (imageInput) {
+          imageInput.value = '';
+          document.getElementById('imagePreview').innerHTML = '';
+        }
+      } catch (error) {
+        console.error('Send error:', error);
+        showNotification('Failed to send message', 'error');
+      } finally {
+        sendBtn.disabled = false;
+      }
+    }
+
+    async function deleteMessage(messageId, hasImage = false) {
+      if (!currentUser?.isAdmin) {
+        showNotification('Admin only', 'error');
+        return;
+      }
+      
+      if (!confirm('Delete this message?')) return;
+      
+      try {
+        if (hasImage) {
+          // Get message to find image URL
+          const msgRef = ref(db, 'messages/' + messageId);
+          const snapshot = await get(msgRef);
+          if (snapshot.exists() && snapshot.val().image) {
+            // Extract path from URL and delete from storage
+            const imageUrl = snapshot.val().image;
+            const path = decodeURIComponent(imageUrl.split('/o/')[1].split('?')[0]);
+            const imgRef = storageRef(storage, path);
+            await deleteObject(imgRef);
+          }
+        }
+        
+        await remove(ref(db, 'messages/' + messageId));
+        showNotification('Message deleted', 'success');
+      } catch (e) {
+        showNotification('Delete failed', 'error');
+      }
+    }
+
+    // Firebase Listeners
+    onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        try {
+          const userSnapshot = await get(ref(db, 'users/' + user.uid));
+          const userData = userSnapshot.val();
+          
+          if (!userData) {
+            // Auto-create user data if missing
+            await set(ref(db, 'users/' + user.uid), {
+              username: user.email.split('@')[0],
+              isAdmin: user.email === 'admin@globalstar.app',
+              email: user.email,
+              createdAt: Date.now(),
+              lastSeen: Date.now(),
+              status: 'online',
+              createdBy: 'system'
+            });
+            
+            const newSnapshot = await get(ref(db, 'users/' + user.uid));
+            currentUser = {
+              uid: user.uid,
+              username: newSnapshot.val().username,
+              isAdmin: newSnapshot.val().isAdmin,
+              email: user.email
+            };
+          } else {
+            currentUser = {
+              uid: user.uid,
+              username: userData.username,
+              isAdmin: userData.isAdmin || false,
+              email: user.email
+            };
+          }
+          
+          await set(ref(db, 'users/' + user.uid + '/status'), 'online');
+          await set(ref(db, 'users/' + user.uid + '/lastSeen'), Date.now());
+          
+          if (currentUser.isAdmin) {
+            renderAdminChatUI();
+          } else {
+            renderUserChatUI();
+          }
+          
+          loadMessages();
+          loadUsers();
+        } catch (error) {
+          console.error('User load error:', error);
+          await signOut(auth);
+        }
+      } else {
+        currentUser = null;
+        renderLoginUI();
+      }
+    });
+
+    function loadMessages() {
+      onValue(ref(db, 'messages'), (snapshot) => {
+        const prev = messages.length;
+        messages = [];
+        snapshot.forEach((child) => {
+          messages.push({ id: child.key, ...child.val() });
+        });
+        messages.sort((a, b) => a.timestamp - b.timestamp);
+        renderMessages(messages.length > prev);
+      });
+    }
+
+    function loadUsers() {
+      onValue(ref(db, 'users'), (snapshot) => {
+        users = [];
+        snapshot.forEach((child) => {
+          users.push({ uid: child.key, ...child.val() });
+        });
+        users.sort((a, b) => {
+          if (a.isAdmin && !b.isAdmin) return -1;
+          if (!a.isAdmin && b.isAdmin) return 1;
+          return (a.username || '').localeCompare(b.username || '');
+        });
+        renderUsers();
+      });
+    }
+
+    // UI Rendering
+    function renderLoginUI() {
+      document.getElementById('app').innerHTML = `
+        <div class="min-h-screen bg-gradient-to-br from-slate-900 via-cyan-900 to-slate-900 flex items-center justify-center p-4">
+          <div class="bg-slate-800/80 backdrop-blur-xl border border-cyan-500/30 rounded-3xl shadow-2xl p-8 w-full max-w-md">
+            <div class="text-center mb-8">
+              <div class="w-20 h-20 mx-auto mb-4 bg-gradient-to-r from-cyan-500 to-blue-500 rounded-full flex items-center justify-center">
+                <span class="text-white text-2xl font-bold">GS</span>
+              </div>
+              <h1 class="text-4xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-400 mb-2">Global Star</h1>
+              <p id="authTitle" class="text-cyan-300 text-lg font-medium">LOGIN</p>
+            </div>
+            
+            <div class="space-y-4">
+              <input type="text" id="username" class="w-full px-4 py-3 bg-slate-700/50 border border-cyan-500/30 rounded-xl text-white placeholder-slate-400 focus:ring-2 focus:ring-cyan-500 outline-none" placeholder="Username" autocomplete="username">
+              <input type="password" id="password" class="w-full px-4 py-3 bg-slate-700/50 border border-cyan-500/30 rounded-xl text-white placeholder-slate-400 focus:ring-2 focus:ring-cyan-500 outline-none" placeholder="Password (min 6 characters)" autocomplete="current-password">
+              
+              <button id="submitBtn" class="w-full bg-gradient-to-r from-cyan-600 to-blue-600 text-white py-3 rounded-xl font-bold text-lg hover:from-cyan-500 hover:to-blue-500 transition shadow-lg">
+                Login
+              </button>
+
+              <div class="text-center pt-2">
+                <button id="modeToggle" class="text-cyan-400 hover:text-cyan-300 font-medium text-sm transition">
+                  Need an account? Sign Up
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="notification"></div>
+      `;
+
+      document.getElementById('submitBtn').addEventListener('click', handleLogin);
+      document.getElementById('modeToggle').addEventListener('click', toggleMode);
+      document.getElementById('password').addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') handleLogin();
+      });
+      document.getElementById('username').addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') document.getElementById('password').focus();
+      });
+    }
+
+    function renderUserChatUI() {
+      renderChatUI(false);
+    }
+
+    function renderAdminChatUI() {
+      renderChatUI(true);
+    }
+
+    function renderChatUI(isAdmin) {
+      document.getElementById('app').innerHTML = `
+        <div class="min-h-screen flex flex-col bg-slate-900">
+          <div class="bg-gradient-to-r from-cyan-600 to-blue-600 text-white p-4 shadow-lg">
+            <div class="max-w-7xl mx-auto flex items-center justify-between">
+              <div class="flex items-center space-x-3">
+                <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="3" stroke-width="2"/>
+                  <line x1="12" y1="9" x2="12" y2="15" stroke-width="2"/>
+                  <line x1="9" y1="12" x2="15" y2="12" stroke-width="2"/>
+                </svg>
+                <div>
+                  <h1 class="text-xl font-bold">Global Star Chat</h1>
+                  <p class="text-sm">${currentUser.username}${isAdmin ? ' <span class="admin-badge">ADMIN</span>' : ''}</p>
+                </div>
+              </div>
+              
+              <div class="flex items-center space-x-4">
+                ${isAdmin ? `
+                  <button id="adminPanelBtn" class="bg-white/20 hover:bg-white/30 px-4 py-2 rounded-lg text-sm transition">
+                    Admin Panel
+                  </button>
+                ` : ''}
+                <div class="bg-white/20 px-4 py-2 rounded-lg">
+                  <span class="text-sm" id="userCount">0 users</span>
+                </div>
+                <button id="logoutBtn" class="bg-white/20 hover:bg-white/30 px-4 py-2 rounded-lg text-sm transition">
+                  Logout
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex-1 flex overflow-hidden">
+            ${isAdmin ? `
+              <!-- Admin Sidebar -->
+              <div id="adminSidebar" class="w-64 bg-slate-800 border-r border-cyan-500/30 p-4 overflow-y-auto hidden">
+                <div class="mb-6">
+                  <h3 class="text-lg font-bold text-cyan-400 mb-4">Admin Panel</h3>
+                  
+                  <div class="mb-4">
+                    <h4 class="text-sm font-semibold text-cyan-300 mb-2">Create New User</h4>
+                    <div class="space-y-2">
+                      <input type="text" id="newUsername" class="w-full px-3 py-2 bg-slate-700/50 border border-cyan-500/30 rounded text-white text-sm" placeholder="Username">
+                      <input type="password" id="newPassword" class="w-full px-3 py-2 bg-slate-700/50 border border-cyan-500/30 rounded text-white text-sm" placeholder="Password (min 6)">
+                      <button id="createUserBtn" class="w-full bg-cyan-600 hover:bg-cyan-500 text-white py-2 rounded text-sm">
+                        Create User
+                      </button>
+                    </div>
+                  </div>
+                  
+                  <div class="mb-4">
+                    <h4 class="text-sm font-semibold text-cyan-300 mb-2">User Management</h4>
+                    <div id="userList" class="space-y-2"></div>
+                  </div>
+                </div>
+              </div>
+            ` : ''}
+            
+            <!-- Main Chat Area -->
+            <div class="flex-1 flex flex-col">
+              <div class="flex-1 overflow-y-auto p-4 bg-slate-900">
+                <div class="max-w-4xl mx-auto">
+                  <div id="messages" class="space-y-4"></div>
+                </div>
+              </div>
+
+              <div class="bg-slate-800 border-t border-cyan-500/30 p-4">
+                <div class="max-w-4xl mx-auto">
+                  <div id="imagePreview" class="mb-3"></div>
+                  <div class="flex items-end space-x-2">
+                    <input type="file" id="imageInput" accept="image/*" class="hidden">
+                    <button id="imageBtn" class="bg-slate-700 hover:bg-slate-600 p-3 rounded-xl transition">
+                      <svg class="w-5 h-5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                      </svg>
+                    </button>
+                    <textarea id="messageInput" placeholder="Type a message..." class="flex-1 px-4 py-3 bg-slate-700/50 border border-cyan-500/30 rounded-xl text-white placeholder-slate-400 focus:ring-2 focus:ring-cyan-500 outline-none resize-none" rows="1"></textarea>
+                    <button id="sendBtn" class="bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white p-3 rounded-xl transition">
+                      <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"></path>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="notification"></div>
+      `;
+
+      // Event Listeners
+      document.getElementById('logoutBtn').addEventListener('click', handleLogout);
+      document.getElementById('sendBtn').addEventListener('click', sendMessage);
+      document.getElementById('imageBtn').addEventListener('click', () => {
+        document.getElementById('imageInput').click();
+      });
+      document.getElementById('messageInput').addEventListener('keypress', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          sendMessage();
+        }
+      });
+      document.getElementById('imageInput').addEventListener('change', previewImage);
+
+      if (isAdmin) {
+        document.getElementById('adminPanelBtn').addEventListener('click', () => {
+          const sidebar = document.getElementById('adminSidebar');
+          sidebar.classList.toggle('hidden');
+        });
+        
+        document.getElementById('createUserBtn').addEventListener('click', async () => {
+          const username = document.getElementById('newUsername').value.trim();
+          const password = document.getElementById('newPassword').value.trim();
+          
+          if (!username || !password) {
+            showNotification('Enter username and password', 'error');
+            return;
+          }
+          
+          if (password.length < 6) {
+            showNotification('Password must be at least 6 characters', 'error');
+            return;
+          }
+          
+          const success = await createNewUser(username, password);
+          if (success) {
+            document.getElementById('newUsername').value = '';
+            document.getElementById('newPassword').value = '';
+          }
+        });
+      }
+    }
+
+    function renderMessages(scroll = false) {
+      const container = document.getElementById('messages');
+      if (!container) return;
+      
+      if (messages.length === 0) {
+        container.innerHTML = `
+          <div class="text-center py-12">
+            <p class="text-cyan-400/50 text-lg">No messages yet</p>
+            <p class="text-cyan-400/30 text-sm mt-2">Start the conversation!</p>
+          </div>
+        `;
+        return;
+      }
+      
+      container.innerHTML = messages.map(msg => {
+        const isOwn = msg.uid === currentUser?.uid;
+        const time = new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        
+        return `
+          <div class="flex ${isOwn ? 'justify-end' : 'justify-start'} message-slide-in">
+            <div class="max-w-md ${isOwn ? 'bg-gradient-to-r from-cyan-600 to-blue-600' : 'bg-slate-800 border border-cyan-500/30'} text-white rounded-2xl p-4 relative group">
+              <div class="flex items-center justify-between mb-2">
+                <div class="flex items-center space-x-2">
+                  <span class="text-xs font-bold ${isOwn ? 'text-cyan-100' : 'text-cyan-400'}">
+                    ${escapeHtml(msg.username)}
+                    ${msg.isAdmin ? '<span class="admin-badge">ADMIN</span>' : ''}
+                  </span>
+                </div>
+                <div class="flex items-center space-x-2">
+                  <span class="text-xs ${isOwn ? 'text-cyan-100/70' : 'text-cyan-400/60'}">${time}</span>
+                  ${currentUser?.isAdmin ? `
+                    <button onclick="window.deleteMsg('${msg.id}', ${!!msg.image})" class="opacity-0 group-hover:opacity-100 text-red-400 hover:text-red-300 text-xs" title="Delete">
+                      Delete
+                    </button>
+                  ` : ''}
+                </div>
+              </div>
+              ${msg.image ? `<img src="${msg.image}" class="rounded-lg mb-2 max-w-full cursor-pointer" onclick="window.open('${msg.image}', '_blank')">` : ''}
+              ${msg.text ? `<p class="whitespace-pre-wrap break-words">${escapeHtml(msg.text)}</p>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      if (scroll) {
+        setTimeout(() => container.scrollTop = container.scrollHeight, 100);
+      }
+    }
+
+    function renderUsers() {
+      const userCount = document.getElementById('userCount');
+      if (userCount) {
+        const online = users.filter(u => u.status === 'online').length;
+        userCount.textContent = `${online}/${users.length} online`;
+      }
+
+      // Render user list in admin panel
+      const userList = document.getElementById('userList');
+      if (userList && currentUser?.isAdmin) {
+        userList.innerHTML = users.map(user => {
+          if (user.uid === currentUser.uid) return '';
+          
+          return `
+            <div class="flex items-center justify-between p-2 bg-slate-700/50 rounded">
+              <div class="flex-1">
+                <div class="flex items-center space-x-2">
+                  <span class="text-sm text-white">${user.username}</span>
+                  ${user.isAdmin ? '<span class="admin-badge">ADMIN</span>' : ''}
+                  <span class="text-xs ${user.status === 'online' ? 'text-green-400' : 'text-slate-400'}">
+                    ${user.status === 'online' ? '●' : '○'}
+                  </span>
+                </div>
+                <div class="text-xs text-slate-400 truncate">${user.email || ''}</div>
+              </div>
+              <div class="flex space-x-1">
+                ${!user.isAdmin ? `
+                  <button onclick="window.promoteUser('${user.uid}')" class="text-xs bg-yellow-600 hover:bg-yellow-700 text-white px-2 py-1 rounded" title="Make Admin">
+                    ↑
+                  </button>
+                ` : `
+                  <button onclick="window.demoteUser('${user.uid}')" class="text-xs bg-yellow-700 hover:bg-yellow-800 text-white px-2 py-1 rounded" title="Remove Admin">
+                    ↓
+                  </button>
+                `}
+                <button onclick="window.deleteUser('${user.uid}', '${escapeHtml(user.username)}')" class="text-xs bg-red-600 hover:bg-red-700 text-white px-2 py-1 rounded" title="Delete User">
+                  ×
+                </button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    function previewImage() {
+      const input = document.getElementById('imageInput');
+      const preview = document.getElementById('imagePreview');
+      
+      if (input?.files && input.files[0]) {
+        const file = input.files[0];
+        if (file.size > 5 * 1024 * 1024) {
+          showNotification('Image must be less than 5MB', 'error');
+          input.value = '';
+          return;
+        }
+        
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          preview.innerHTML = `
+            <div class="relative inline-block">
+              <img src="${e.target.result}" class="h-20 rounded-lg border-2 border-cyan-500/30">
+              <button onclick="window.clearImg()" class="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 hover:bg-red-600">
+                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                </svg>
+              </button>
+            </div>
+          `;
+        };
+        reader.readAsDataURL(file);
+      }
+    }
+
+    function showNotification(message, type = 'info') {
+      const notif = document.getElementById('notification');
+      if (!notif) return;
+
+      const colors = {
+        success: 'from-green-500 to-emerald-500',
+        error: 'from-red-500 to-rose-500',
+        info: 'from-cyan-500 to-blue-500'
+      };
+
+      const div = document.createElement('div');
+      div.className = `fixed top-4 right-4 bg-gradient-to-r ${colors[type]} text-white px-6 py-3 rounded-lg shadow-lg z-50 transition-opacity`;
+      div.textContent = message;
+      notif.appendChild(div);
+
+      setTimeout(() => {
+        div.style.opacity = '0';
+        setTimeout(() => div.remove(), 300);
+      }, 3000);
+    }
+
+    function escapeHtml(text) {
+      if (!text) return '';
+      const div = document.createElement('div');
+      div.textContent = text;
+      return div.innerHTML;
+    }
+
+    // Global functions
+    window.deleteMsg = deleteMessage;
+    window.clearImg = function() {
+      const input = document.getElementById('imageInput');
+      const preview = document.getElementById('imagePreview');
+      if (input) input.value = '';
+      if (preview) preview.innerHTML = '';
+    };
+    window.promoteUser = promoteToAdmin;
+    window.demoteUser = demoteFromAdmin;
+    window.deleteUser = deleteUserAccount;
+
+    renderLoginUI();
+  </script>
+</body>
+</html>
